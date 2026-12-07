@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Notte Blue Player</title>
+  <style>
+    html, body, #player {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: #02040a;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #8b9bb8;
+    }
+    iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+    #idle {
+      display: none;
+      width: 100%;
+      height: 100%;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 16px;
+      box-sizing: border-box;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div id="player"></div>
+  <div id="idle">Notte Blue Player Host · pass <code>?v=&lt;youtube-id&gt;</code></div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const rawId = (params.get('v') || '').trim();
+      const validId = /^[A-Za-z0-9_-]{11}$/.test(rawId) ? rawId : '';
+      const rawLang = (params.get('lang') || '').trim().toLowerCase();
+      const lang = (rawLang === 'it' || rawLang === 'en') ? rawLang : '';
+      const wantCc = params.get('cc') !== '0';
+      const startParam = Number(params.get('start') || '0');
+      const initialStart = Number.isFinite(startParam) && startParam > 0 ? Math.floor(startParam) : 0;
+
+      let player = null;
+      let ready = false;
+      let error = 0;
+      let cuedSeconds = initialStart > 0 ? initialStart : null;
+      let ccRequested = false;
+
+      if (!validId) {
+        document.getElementById('idle').style.display = 'flex';
+        window.playerSnapshot = () => [false, -3, 0, 0, -1];
+        window.command = () => {};
+        return;
+      }
+
+      function applyIframePolicy() {
+        try {
+          const f = player && player.getIframe && player.getIframe();
+          if (f) {
+            f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+            f.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share');
+          }
+        } catch (_) {}
+      }
+
+      function enableCaptionsIfNeeded() {
+        if (!wantCc || !player || !ready || ccRequested) return;
+        ccRequested = true;
+        try {
+          if (typeof player.loadModule === 'function') player.loadModule('captions');
+          if (typeof player.setOption === 'function') {
+            if (lang) player.setOption('captions', 'track', { languageCode: lang });
+            player.setOption('captions', 'reload', true);
+          }
+        } catch (_) {}
+      }
+
+      window.onYouTubeIframeAPIReady = function () {
+        const playerVars = {
+          origin: window.location.origin,
+          playsinline: 1,
+          rel: 0,
+          fs: 0,
+          modestbranding: 1,
+          cc_load_policy: wantCc ? 1 : 0
+        };
+        if (lang) {
+          playerVars.cc_lang_pref = lang;
+          playerVars.hl = lang;
+        }
+        if (initialStart > 0) {
+          playerVars.start = initialStart;
+        }
+        player = new YT.Player('player', {
+          videoId: validId,
+          playerVars: playerVars,
+          events: {
+            onReady: function () {
+              applyIframePolicy();
+              ready = true;
+              enableCaptionsIfNeeded();
+            },
+            onStateChange: function (ev) {
+              if (ev && ev.data === YT.PlayerState.PLAYING) {
+                cuedSeconds = null;
+                enableCaptionsIfNeeded();
+              }
+            },
+            onError: function (ev) {
+              error = (ev && typeof ev.data === 'number') ? ev.data : -2;
+            },
+            onAutoplayBlocked: function () {
+              error = -1;
+            }
+          }
+        });
+        applyIframePolicy();
+      };
+
+      window.playerSnapshot = function () {
+        const state = (ready && player && typeof player.getPlayerState === 'function')
+          ? player.getPlayerState() : -1;
+        const waiting = !ready || state === YT.PlayerState.UNSTARTED || state === YT.PlayerState.CUED;
+        const seconds = waiting && cuedSeconds !== null
+          ? cuedSeconds
+          : (ready && player && typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : 0);
+        if (ready && (state === YT.PlayerState.PLAYING || state === YT.PlayerState.ENDED)) {
+          cuedSeconds = null;
+        }
+        const position = Math.max(0, Math.round((Number.isFinite(seconds) ? seconds : 0) * 1000));
+        const rawDur = (ready && player && typeof player.getDuration === 'function') ? player.getDuration() : 0;
+        const duration = Math.max(0, Math.round((Number.isFinite(rawDur) ? rawDur : 0) * 1000));
+        const result = [ready, error, position, duration, state];
+        if (error === -1) error = 0;
+        return result;
+      };
+
+      window.command = function (action, seconds) {
+        if (!ready || !player) return;
+        try {
+          if (action === 'seek') {
+            const state = player.getPlayerState();
+            if (state === YT.PlayerState.UNSTARTED || state === YT.PlayerState.CUED) {
+              cuedSeconds = seconds;
+              player.cueVideoById({ videoId: validId, startSeconds: seconds });
+            } else {
+              player.seekTo(seconds, true);
+            }
+          } else if (action === 'play') {
+            player.playVideo();
+            enableCaptionsIfNeeded();
+          } else if (action === 'pause') {
+            player.pauseVideo();
+          } else if (action === 'rate') {
+            player.setPlaybackRate(seconds);
+          } else if (action === 'enableCc') {
+            ccRequested = false;
+            enableCaptionsIfNeeded();
+          }
+        } catch (_) {}
+      };
+
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.onerror = function () { error = -2; };
+      document.head.appendChild(tag);
+    })();
+  </script>
+</body>
+</html>
